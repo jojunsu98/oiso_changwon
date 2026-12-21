@@ -30,7 +30,7 @@ from activity_manager import (
 )
 from naver_map_links import naver_map_web_url
 from policy_engine import evaluate_p01
-from policy_matcher import LEVELS, load_policies, match_policies
+from policy_matcher import LEVELS, load_policies, match_policies, policies_checked_at
 from mission_manager import group_missions_by_month, load_missions, personalize_missions
 from policy_resource_manager import load_mission_resources
 from progress_manager import (
@@ -1430,8 +1430,10 @@ def render_policy_page():
                     f"<div class='lvl-hint'>{LEVEL_HINTS[level]}</div>",
                     unsafe_allow_html=True,
                 )
+    checked_at = policies_checked_at()
     _caption(
-        f"검증한 창원·청년 정책 {len(matches)}건과 입력한 조건을 규칙으로 비교했어요. "
+        (f"데이터 기준일 {checked_at} · " if checked_at else "")
+        + f"검증한 창원·청년 정책 {len(matches)}건과 입력한 조건을 규칙으로 비교했어요. "
         "받을 수 있다고 단정하지 않아요 — 최종 판단은 담당 기관에서 해요."
     )
     p01 = evaluate_p01(profile)

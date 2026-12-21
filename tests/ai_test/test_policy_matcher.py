@@ -5,7 +5,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 import unittest
 from datetime import date
 
-from policy_matcher import LEVELS, evaluate_policy, load_policies, match_policies
+from policy_matcher import (
+    LEVELS,
+    STATUS_LABELS,
+    effective_status,
+    evaluate_policy,
+    load_policies,
+    match_policies,
+    policies_checked_at,
+)
 
 PERSONA = {"age": 28, "move_in_date": date(2026, 9, 20), "previous_residence_years": 2, "employed_in_changwon": True}
 TODAY = date(2026, 10, 2)
@@ -83,6 +91,36 @@ class PolicyMatcherTests(unittest.TestCase):
         for policy in load_policies():
             result = evaluate_policy(policy, PERSONA, TODAY)
             self.assertNotIn("[서비스 기획 아이디어]", str(result))
+
+    def test_apply_end_before_today_is_calculated_as_closed(self):
+        base = next(p for p in load_policies() if p["ID"] == "P06")
+        policy = {**base, "status_code": "open", "apply_end": "2026-11-30"}
+        # 마감일 다음 날부터(Asia/Seoul 기준) 자동으로 closed로 계산한다
+        closed = evaluate_policy(policy, PERSONA, date(2026, 12, 1))
+        self.assertEqual(closed["status_code"], "closed")
+        self.assertEqual(closed["status"], STATUS_LABELS["closed"])
+        self.assertIn(STATUS_LABELS["closed"], closed["reasons"])
+        # 마감 당일은 아직 열려 있다
+        last_day = evaluate_policy(policy, PERSONA, date(2026, 11, 30))
+        self.assertEqual(last_day["status_code"], "open")
+        self.assertEqual(last_day["status"], STATUS_LABELS["open"])
+        self.assertNotIn(STATUS_LABELS["closed"], last_day["reasons"])
+        self.assertEqual(effective_status(policy), "closed")
+
+    def test_policy_data_is_current_as_of_2026_12_21(self):
+        self.assertEqual(policies_checked_at(), "2026-12-21")
+        results = by_id(match_policies(PERSONA, date(2026, 12, 21)))
+        for policy_id in ("P07", "P08", "P10", "P19"):
+            self.assertEqual(results[policy_id]["status_code"], "closed", policy_id)
+            self.assertEqual(results[policy_id]["status"], STATUS_LABELS["closed"], policy_id)
+        for policy_id in ("P18", "P20"):
+            self.assertEqual(results[policy_id]["status_code"], "open", policy_id)
+            self.assertEqual(results[policy_id]["status"], STATUS_LABELS["open"], policy_id)
+        # 12/31 마감 건은 다음 해 1/1부터 자동으로 마감 처리된다
+        after = by_id(match_policies(PERSONA, date(2027, 1, 1)))
+        for policy_id in ("P18", "P20"):
+            self.assertEqual(after[policy_id]["status_code"], "closed", policy_id)
+            self.assertEqual(after[policy_id]["status"], STATUS_LABELS["closed"], policy_id)
 
 
 if __name__ == "__main__":

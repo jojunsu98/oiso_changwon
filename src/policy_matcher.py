@@ -44,8 +44,32 @@ EXTRA_CONDITION_WORDS = ("소득", "전세", "여성", "중소기업", "참여 �
 
 
 @lru_cache(maxsize=None)
+def load_policy_data():
+    return json.loads(POLICIES_PATH.read_text(encoding="utf-8"))
+
+
 def load_policies():
-    return json.loads(POLICIES_PATH.read_text(encoding="utf-8"))["items"]
+    return load_policy_data()["items"]
+
+
+def policies_checked_at():
+    """정책 데이터 기준일(checked_at)."""
+    return load_policy_data().get("checked_at")
+
+
+def effective_status(policy, today=None):
+    """신청 마감일(apply_end)이 오늘(Asia/Seoul)보다 지났으면 status_code를 closed로 계산한다."""
+    today = today or datetime.now(ZoneInfo("Asia/Seoul")).date()
+    status = policy.get("status_code")
+    apply_end = policy.get("apply_end")
+    if apply_end:
+        try:
+            end = date.fromisoformat(str(apply_end)[:10])
+        except ValueError:
+            end = None
+        if end is not None and end < today:
+            return "closed"
+    return status
 
 
 def _text(value):
@@ -138,12 +162,13 @@ def evaluate_policy(policy, profile, today=None):
     move_in_date = profile.get("move_in_date")
     vehicle = profile.get("vehicle")
     reasons = []
+    status = effective_status(policy, today)
 
     if policy["ID"] == "P01":
         p01 = evaluate_p01(profile)
         level, message = P01_MESSAGES[p01["status"]]
         reasons.append(p01["reason"])
-        result = _result(policy, level, message, reasons, move_in_date)
+        result = _result(policy, level, message, reasons, move_in_date, status)
         result["name"] = p01["policy_name"]
         result["eligible_date"] = p01["eligible_date"]
         return result
@@ -156,7 +181,7 @@ def evaluate_policy(policy, profile, today=None):
         if age is None:
             unknown.append(f"나이({range_text})")
         elif (low is not None and age < low) or (high is not None and age > high):
-            return _result(policy, "해당 없음", LEVEL_MESSAGES["해당 없음"], [f"연령 조건 {range_text}에 해당하지 않아요."], move_in_date)
+            return _result(policy, "해당 없음", LEVEL_MESSAGES["해당 없음"], [f"연령 조건 {range_text}에 해당하지 않아요."], move_in_date, status)
         else:
             reasons.append(f"연령 조건 {range_text} 충족")
     # 2) 취업 상태
@@ -168,7 +193,7 @@ def evaluate_policy(policy, profile, today=None):
         if job_type is None:
             unknown.append(f"하는 일({job_text})")
         elif job_type != "학생":
-            return _result(policy, "해당 없음", LEVEL_MESSAGES["해당 없음"], [f"{job_text} 대상이에요."], move_in_date)
+            return _result(policy, "해당 없음", LEVEL_MESSAGES["해당 없음"], [f"{job_text} 대상이에요."], move_in_date, status)
         else:
             reasons.append(f"재학 조건({job_text}) 충족")
     elif rule == "employed" and job_type == "자영업":
@@ -181,9 +206,9 @@ def evaluate_policy(policy, profile, today=None):
         if employed is None:
             unknown.append(f"취업 상태({job_text})")
         elif rule == "unemployed" and employed:
-            return _result(policy, "해당 없음", LEVEL_MESSAGES["해당 없음"], [f"{job_text} 대상이라 재직 중에는 해당하지 않아요."], move_in_date)
+            return _result(policy, "해당 없음", LEVEL_MESSAGES["해당 없음"], [f"{job_text} 대상이라 재직 중에는 해당하지 않아요."], move_in_date, status)
         elif rule == "employed" and not employed:
-            return _result(policy, "해당 없음", LEVEL_MESSAGES["해당 없음"], [f"{job_text} 대상이에요."], move_in_date)
+            return _result(policy, "해당 없음", LEVEL_MESSAGES["해당 없음"], [f"{job_text} 대상이에요."], move_in_date, status)
         else:
             reasons.append(f"취업 조건({job_text}) 충족")
     # 3) 거주 요건 — 'N년 이상 거주', '2025.7.1 이후 계속 거주', '전입 전 타 시·군·구 1년 이상'
@@ -193,14 +218,14 @@ def evaluate_policy(policy, profile, today=None):
         if previous is None:
             unknown.append("창원 전입 전 타지역 거주기간")
         elif previous < 1:
-            return _result(policy, "해당 없음", LEVEL_MESSAGES["해당 없음"], ["창원 전입 전 타지역 1년 이상 거주 조건을 충족하지 않아요."], move_in_date)
+            return _result(policy, "해당 없음", LEVEL_MESSAGES["해당 없음"], ["창원 전입 전 타지역 1년 이상 거주 조건을 충족하지 않아요."], move_in_date, status)
         else:
             reasons.append("전입 전 타지역 1년 이상 거주 조건 충족")
     years = re.search(r"창원시?\s*(\d+)년 이상 거주", residence)
     since = re.search(r"(\d{4})\.(\d{1,2})\.(\d{1,2}) 이후 계속 거주", residence)
     conditional = []
     if since and move_in_date and move_in_date > date(*map(int, since.groups())):
-        return _result(policy, "해당 없음", LEVEL_MESSAGES["해당 없음"], [f"거주 요건({residence})을 2026년 공고 기준으로 충족하지 못해요."], move_in_date)
+        return _result(policy, "해당 없음", LEVEL_MESSAGES["해당 없음"], [f"거주 요건({residence})을 2026년 공고 기준으로 충족하지 못해요."], move_in_date, status)
     if years:
         if move_in_date is None:
             unknown.append(f"거주 기간({residence})")
@@ -213,7 +238,6 @@ def evaluate_policy(policy, profile, today=None):
     extra_words = [w for w in EXTRA_CONDITION_WORDS if w in extra]
     if extra_words:
         conditional.append("추가 조건 확인 필요: " + ", ".join(extra_words))
-    status = policy.get("status_code")
     if status in ("closed", "planned", "unknown"):
         conditional.append(STATUS_LABELS[status])
 
@@ -225,14 +249,15 @@ def evaluate_policy(policy, profile, today=None):
         reasons.extend(conditional)
     else:
         level = "해당 가능"
-    result = _result(policy, level, LEVEL_MESSAGES[level], reasons, move_in_date)
+    result = _result(policy, level, LEVEL_MESSAGES[level], reasons, move_in_date, status)
     if policy["ID"] == "P21" and vehicle == "없음":
         result["priority"] = True
         result["reasons"].insert(0, "차량이 없어 대중교통비 환급 혜택을 먼저 보여 드려요.")
     return result
 
 
-def _result(policy, level, message, reasons, move_in_date):
+def _result(policy, level, message, reasons, move_in_date, status=None):
+    status = policy.get("status_code") if status is None else status
     return {
         "id": policy["ID"],
         "name": policy["사업명"],
@@ -242,7 +267,8 @@ def _result(policy, level, message, reasons, move_in_date):
         "reasons": reasons,
         "support": _text(policy.get("지원 내용")),
         "how_to_apply": _text(policy.get("신청 방법")),
-        "status": STATUS_LABELS.get(policy.get("status_code"), ""),
+        "status_code": status,
+        "status": STATUS_LABELS.get(status, ""),
         "schedule": schedule_lines(policy, move_in_date),
         "link": policy_link(policy),
         "action": _text(policy.get("신청 연계 안내")),

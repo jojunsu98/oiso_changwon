@@ -123,6 +123,61 @@ def _score(text, keyword):
     return sum(text.count(w) for w in words)
 
 
+# 정책 검색용 한국어 조사(긴 것부터 떼어 낸다), 흔한 약칭·표기 차이
+POLICY_SEARCH_PARTICLES = tuple(sorted((
+    "에서는", "으로는", "이라는", "까지는", "부터는", "이란", "라는", "에서", "으로", "에게", "한테",
+    "보다", "처럼", "이랑", "이나", "라도", "까지", "부터", "은", "는", "이", "가", "을", "를",
+    "에", "도", "만", "과", "와", "의", "로",
+), key=len, reverse=True))
+POLICY_ALIASES = {
+    "국취제": ("국민취업지원제도",),
+    "국민취업지원제": ("국민취업지원제도",),
+    "온청": ("온:청", "온통청년"),
+    "온통청년": ("온:청", "온통청년"),
+    "K패스": ("K-패스",),
+    "케이패스": ("K-패스",),
+}
+
+
+def _compact_word(word):
+    return re.sub(r"[\s:/·\-]", "", word or "").lower()
+
+
+def _strip_particle(word):
+    for particle in POLICY_SEARCH_PARTICLES:
+        if word.endswith(particle) and len(word) - len(particle) >= 2:
+            return word[: -len(particle)]
+    return word
+
+
+def _policy_search_terms(keyword):
+    """검색어를 조사 뗀 낱말과 약칭·표기 확장어로 바꾼다.
+
+    예: '면접수당은' → ['면접수당은', '면접수당'], '국취제' → ['국취제', '국민취업지원제도'],
+    'K패스' → ['K패스', 'K-패스'], '온청' → ['온청', '온:청', '온통청년']
+    """
+    aliases = {_compact_word(key): value for key, value in POLICY_ALIASES.items()}
+    terms = []
+    for raw in re.split(r"[\s,·/?？!.,~'\"“”‘’]+", keyword or ""):
+        word = raw.strip()
+        if not word:
+            continue
+        stem = _strip_particle(word)
+        compact_forms = (re.sub(r"[-:/]", "", word), re.sub(r"[-:/]", "", stem))
+        for variant in (word, stem, *compact_forms):
+            if variant and variant not in terms:
+                terms.append(variant)
+            for alias in aliases.get(_compact_word(variant), ()):
+                if alias not in terms:
+                    terms.append(alias)
+    return terms
+
+
+def _score_policy(text, keyword):
+    haystack = (text or "").lower()
+    return sum(haystack.count(term.lower()) for term in _policy_search_terms(keyword))
+
+
 # --- 도구 ---------------------------------------------------------------------
 def _my_matches(profile):
     """사용자 조건이 있으면 화면(맞춤 혜택)과 같은 규칙 판정 결과를 돌려준다. 조건이 없으면 None."""
@@ -134,6 +189,8 @@ def _my_matches(profile):
 
 
 def search_policies(keyword="", profile=None):
+    from policy_matcher import STATUS_LABELS, effective_status
+
     policies = _items("policies_mvp.json")
     mine = _my_matches(profile)
     excluded = (lambda p: bool(mine) and mine.get(p["ID"], {}).get("level") == "해당 없음")
@@ -141,7 +198,7 @@ def search_policies(keyword="", profile=None):
         scored = []
         for policy in policies:
             text = " ".join(str(policy.get(k, "")) for k in ("사업명", "분야", "대상 요약", "지원 내용", "취업 상태"))
-            score = _score(text, keyword)
+            score = _score_policy(text, keyword)
             if score:
                 scored.append((score, policy))
         # 내 조건으로 해당 없음인 정책은 뒤로
@@ -162,7 +219,7 @@ def search_policies(keyword="", profile=None):
                 "대상 요약": _clean_text(p.get("대상 요약")),
                 "지원 내용": _clean_text(p.get("지원 내용")),
                 "신청 방법": _clean_text(p.get("신청 방법")),
-                "상태": _clean_text(p.get("상태(9/30 기준)")),
+                "상태": STATUS_LABELS.get(effective_status(p), _clean_text(p.get("상태(9/30 기준)"))),
                 "신청 연계 안내": _clean_text(p.get("신청 연계 안내")),
                 "링크": p.get("link") or _clean_url(p.get("창원청년정보플랫폼 링크")) or _clean_url(p.get("공식 URL (원문 직접 확인)")),
                 "최종 확인일": p.get("최종 확인일"),
@@ -480,8 +537,8 @@ def rule_based_answer(question, profile=None, steps=None, reason=""):
         tool, args = "search_activities", {"keyword": keyword, "indoor_only": "실내" in q or "비 오" in q, "by_transit": transit}
     elif any(w in q for w in ("내가", "나는", "받을 수", "해당")):
         tool, args = "get_my_situation", {}
-    elif any(w in q for w in ("지원", "혜택", "정책", "월세", "통장", "적금", "교통", "패스", "수당")):
-        keyword = next((w for w in ("월세", "통장", "적금", "교통", "패스", "수당", "전입", "자격증") if w in q), "")
+    elif any(w in q for w in ("지원", "혜택", "정책", "국취제", "국민취업지원", "온청", "온통청년", "월세", "통장", "적금", "교통", "패스", "수당", "자격증")):
+        keyword = next((w for w in ("국취제", "국민취업지원", "온청", "온통청년", "면접수당", "K패스", "K-패스", "월세", "통장", "적금", "교통", "패스", "수당", "전입", "자격증") if w in q), "")
         tool, args = "search_policies", {"keyword": keyword}
     elif lookup_dialect(q).get("found"):
         # '정구지가 뭐야', '욕봤데이'처럼 지역말만 물은 경우

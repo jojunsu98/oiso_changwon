@@ -63,6 +63,43 @@ class ToolTests(unittest.TestCase):
         self.assertNotIn("[서비스 기획 아이디어]", dumped)
         self.assertTrue(all(p["링크"].startswith("https://") for p in result["policies"]))
 
+    def test_policy_search_handles_korean_particles_and_common_aliases(self):
+        cases = {
+            "면접수당은": "청년 면접수당",
+            "면접수당이": "청년 면접수당",
+            "국취제": "국민취업지원제도",
+            "국취제는": "국민취업지원제도",
+            "온청": "고립·은둔청년 지원(온:청)",
+            "온청은": "고립·은둔청년 지원(온:청)",
+            "K패스": "K-패스(대중교통비 환급)",
+            "K패스는": "K-패스(대중교통비 환급)",
+            "K-패스": "K-패스(대중교통비 환급)",
+            "케이패스": "K-패스(대중교통비 환급)",
+        }
+        for keyword, expected in cases.items():
+            with self.subTest(keyword=keyword):
+                result = agent.search_policies(keyword)
+                self.assertGreater(result["count"], 0)
+                self.assertEqual(result["policies"][0]["사업명"], expected)
+        # 마감된 정책은 검색 결과의 상태도 자동 계산값(마감)을 따른다
+        self.assertEqual(
+            agent.search_policies("면접수당은")["policies"][0]["상태"],
+            "2026 모집 마감 — 다음 공고 확인",
+        )
+
+    def test_rule_fallback_routes_particles_and_aliases_to_policy_search(self):
+        for question, expected in (
+            ("면접수당은?", "청년 면접수당"),
+            ("국취제 알려줘", "국민취업지원제도"),
+            ("온청 알려줘", "고립·은둔청년 지원(온:청)"),
+            ("K패스 알려줘", "K-패스(대중교통비 환급)"),
+        ):
+            with self.subTest(question=question):
+                result = agent.run_agent(question, {"age": 28})
+                self.assertEqual(result.mode, "rule")
+                self.assertIn(expected, result.answer)
+                self.assertTrue(any(s["단계"] == "도구 호출" and "search_policies" in s["내용"] for s in result.steps))
+
     def test_activity_search_filters_indoor_and_district(self):
         result = agent.search_activities("카페", district="성산구", indoor_only=True)
         self.assertTrue(all(a["구"] == "성산구" and a["실내·실외"] == "실내" for a in result["activities"]))
