@@ -5,8 +5,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 import json
 import sqlite3
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import email_alerts
@@ -99,6 +101,45 @@ class EmailAlertTests(unittest.TestCase):
         body = message.get_body(("plain",)).get_content()
         self.assertIn(f"https://app/?unsubscribe={result['token']}", body)
         self.assertEqual([part.get_filename() for part in message.iter_attachments()], ["oisochangwon_schedule.ics"])
+
+    def test_concurrent_first_subscribe_creates_schema_once(self):
+        def subscribe_index(index):
+            return subscribe(
+                f"user{index}@example.com", EVENTS, True, True, db_path=self.db, now=NOW
+            )["email"]
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            emails = list(pool.map(subscribe_index, range(24)))
+
+        self.assertEqual(len(emails), 24)
+        self.assertEqual(email_alerts.count_subscriptions(self.db), 24)
+
+    def test_recreates_table_when_database_file_is_deleted(self):
+        subscribe("a@example.com", EVENTS, True, True, db_path=self.db, now=NOW)
+        self.db.unlink()
+
+        subscribe("b@example.com", EVENTS, True, True, db_path=self.db, now=NOW)
+
+        self.assertEqual(email_alerts.count_subscriptions(self.db), 1)
+
+    def test_failed_schema_setup_closes_connection(self):
+        created = []
+        real_connect = sqlite3.connect
+
+        def capture(*args, **kwargs):
+            connection = real_connect(*args, **kwargs)
+            created.append(connection)
+            return connection
+
+        with patch.object(
+            email_alerts, "_ensure_schema", side_effect=RuntimeError("init 실패")
+        ), patch.object(email_alerts.sqlite3, "connect", side_effect=capture):
+            with self.assertRaises(RuntimeError):
+                email_alerts.count_subscriptions(self.db)
+
+        self.assertEqual(len(created), 1)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            created[0].execute("SELECT 1")
 
 
 if __name__ == "__main__":

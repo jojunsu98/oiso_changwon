@@ -21,6 +21,9 @@ from zoneinfo import ZoneInfo
 
 KOREA_TIMEZONE = ZoneInfo("Asia/Seoul")
 DB_PATH = Path(__file__).resolve().parents[1] / "storage" / "alerts.sqlite3"
+# 앱이 실행될 때마다 여러 요청이 다른 스레드에서 동시에 들어올 수 있다.
+# 쓰기 잠금이 겹쳐도 바로 실패하지 않고 잠금이 풀릴 때까지 기다리게 한다.
+SQLITE_TIMEOUT_SECONDS = 30
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 CONSENT_VERSION = "2026-10-03"
 SMTP_KEYS = ("SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM")
@@ -63,29 +66,57 @@ def smtp_config(get_setting):
     return values
 
 
+def _ensure_schema(connection):
+    """테이블이 없을 때만 만든다. 이미 있으면 쓰기 잠금 없이 읽기만 하고 끝낸다."""
+    columns = [row[1] for row in connection.execute("PRAGMA table_info(email_alerts)")]
+    if columns:
+        return
+
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        # 잠금을 기다리는 동안 다른 연결이 먼저 테이블을 만들었을 수 있어 다시 확인한다.
+        columns = [row[1] for row in connection.execute("PRAGMA table_info(email_alerts)")]
+        if not columns:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS email_alerts (
+                    token TEXT PRIMARY KEY,
+                    email TEXT NOT NULL UNIQUE,
+                    alerts TEXT NOT NULL,
+                    consent_privacy_at TEXT NOT NULL,
+                    consent_receive_at TEXT NOT NULL,
+                    consent_version TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
+
+
 def _connect(db_path=None):
     path = Path(db_path or DB_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(str(path))
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS email_alerts (
-            token TEXT PRIMARY KEY,
-            email TEXT NOT NULL UNIQUE,
-            alerts TEXT NOT NULL,
-            consent_privacy_at TEXT NOT NULL,
-            consent_receive_at TEXT NOT NULL,
-            consent_version TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        )
-        """
+    connection = sqlite3.connect(
+        str(path),
+        timeout=SQLITE_TIMEOUT_SECONDS,
+        check_same_thread=False,
     )
+    try:
+        connection.execute(f"PRAGMA busy_timeout = {SQLITE_TIMEOUT_SECONDS * 1000}")
+        _ensure_schema(connection)
+    except BaseException:
+        # 초기화 중 오류가 나면 커넥션이 열린 채 남지 않도록 바로 닫는다.
+        connection.close()
+        raise
     return connection
 
 
 @contextmanager
 def _db(db_path=None):
-    """트랜잭션 커밋 후 연결을 닫는다."""
+    """트랜잭션 커밋 후 연결을 닫는다. 예외가 나면 롤백한다."""
     connection = _connect(db_path)
     try:
         with connection:
