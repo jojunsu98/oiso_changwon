@@ -6,6 +6,8 @@
 > 나의 조건으로 판정하고 일정으로 만들어 함께 챙겨 주는 코디네이터 Agent
 > — 슬로건: **창원에서 너의 내일을 응원해!**
 
+[![검은망고 오이소창원 Lite](https://img.shields.io/badge/MangoMarket-%EC%98%A4%EC%9D%B4%EC%86%8C%EC%B0%BD%EC%9B%90_Lite-FF8A00?style=flat-square)](https://www.mangomarket.ai.kr/service/oiso-changwon?ref=oiso-changwon&utm_source=link&ref_user=ei7kNSZhn0gx3qZf687Z5hKyQM23)
+
 <img src="docs/images/oisochangwon_app_qr.png" width="120" align="right" alt="앱 QR">
 
 - **🔗 배포 앱:** https://oisochangwon-4fuybothxlr78qnnaappqv.streamlit.app/ (QR로 휴대폰 접속)
